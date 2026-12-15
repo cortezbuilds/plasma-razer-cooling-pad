@@ -1,0 +1,15 @@
+{
+  "id": "razer-laptop-cooling-pad-0f43",
+  "label": "Razer Laptop Cooling Pad",
+  "channels": [
+    {
+      "id": "fan_target",
+      "label": "Fan USB target (acknowledged duty)",
+      "commands": {
+        "get_duty": "/usr/bin/python3 -I /usr/local/lib/razer-cooling-pad/razer_pad.py get-duty",
+        "set_duty": "/usr/bin/python3 -I /usr/local/lib/razer-cooling-pad/razer_pad.py set-duty {duty}"
+      }
+    }
+  ],
+  "temps": []
+}

@@ -1,0 +1,17 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Id": "com.cortezbuilds.razercoolingpad",
+    "Name": "Razer Cooling Pad",
+    "Description": "Watch the external cooling pad, see thermal throttling and switch CoolerControl profiles",
+    "Icon": "temperature-normal",
+    "Authors": [{"Name": "Cortez Builds"}],
+    "Website": "https://github.com/cortezbuilds/plasma-razer-cooling-pad",
+    "BugReportUrl": "https://github.com/cortezbuilds/plasma-razer-cooling-pad/issues",
+    "License": "MIT",
+    "Version": "1.0.0",
+    "Category": "System Information",
+    "EnabledByDefault": true
+  },
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

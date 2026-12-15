@@ -1,0 +1,137 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "package/contents/code"))
+
+from policy import Hardware, build, rpm
+from throttle import Monitor
+
+
+class PolicyTests(unittest.TestCase):
+    def test_graphs_discover_sources(self):
+        groups = build(
+            Hardware("dock", "chip", "temp12", "virtual", "card", "edge"), True
+        )
+        averages = groups["custom-sensors"][:3]
+        self.assertEqual([s["time_window_seconds"] for s in averages], [45, 20, 6])
+        self.assertEqual(
+            averages[0]["sources"][0]["temp_source"],
+            {"device_uid": "chip", "temp_name": "temp12"},
+        )
+        self.assertEqual(averages[1]["sources"][0]["temp_source"]["temp_name"], "edge")
+        self.assertEqual(
+            [rpm(x) for x in (9, 20, 37, 56, 76, 100)],
+            [750, 1050, 1500, 2000, 2550, 3200],
+        )
+        for p in groups["profiles"]:
+            if p["p_type"] == "Mix":
+                self.assertEqual(len(p["member_profile_uids"]), 5)
+                self.assertEqual(p["mix_function_type"], "Max")
+            else:
+                pts = p["speed_profile"]
+                self.assertTrue(
+                    all(
+                        a < b and 0 <= u <= v <= 100
+                        for (a, u), (b, v) in zip(pts, pts[1:])
+                    )
+                )
+                self.assertEqual(pts[-1][1], 100)
+
+    def test_cpu_only(self):
+        groups = build(Hardware("dock", "chip", "package", "virtual"), False)
+        self.assertEqual(len(groups["custom-sensors"]), 2)
+        self.assertFalse(any("file_path" in s for s in groups["custom-sensors"]))
+        for mix in groups["profiles"][-2:]:
+            self.assertEqual(len(mix["member_profile_uids"]), 2)
+            self.assertIn("blade-pad-cpu-hot", mix["member_profile_uids"])
+
+    def test_home_and_studio(self):
+        groups = build(
+            Hardware("dock", "chip", "temp1", "virtual", "card", "core"), True
+        )
+        graphs = {p["uid"]: p for p in groups["profiles"]}
+
+        def score(mode, *temps):
+            def value(uid, t):
+                pts = graphs[uid]["speed_profile"]
+                for (a, x), (b, y) in zip(pts, pts[1:]):
+                    if t < b:
+                        return round(x + (y - x) * (t - a) / (b - a))
+                return pts[-1][1]
+
+            return max(
+                value(uid, t)
+                for uid, t in zip(
+                    graphs["blade-pad-" + mode]["member_profile_uids"],
+                    temps,
+                    strict=True,
+                )
+            )
+
+        for mode in ("home", "studio"):
+            self.assertEqual(score(mode, 62, 43, 60, 45, 0), 9)
+            self.assertEqual(
+                score(mode, 75, 53, 80, 54, 0), 20 if mode == "home" else 9
+            )
+            self.assertEqual(score(mode, 81, 45, 86, 45, 0), 37)
+            self.assertEqual(score(mode, 75, 64, 78, 64, 0), 37)
+            self.assertEqual(score(mode, 75, 45, 90, 45, 0), 56)
+            for t in (
+                (75, 45, 94, 45, 0),
+                (75, 45, 85, 83, 0),
+                (75, 45, 75, 45, 100),
+                (93, 45, 80, 45, 0),
+                (65, 80, 65, 79, 0),
+            ):
+                self.assertEqual(score(mode, *t), 100)
+            self.assertEqual(score(mode, 80, 50, 80, 50, 76), 76)
+
+
+class SensorTests(unittest.TestCase):
+    def test_increments(self):
+        for delta, level in [
+            (0, 0),
+            (349, 0),
+            (350, 37),
+            (749, 37),
+            (750, 56),
+            (1000, 56),
+            (1200, 76),
+            (2000, 100),
+        ]:
+            m = Monitor()
+            for i in range(10):
+                self.assertEqual(m.sample(i, 8000000, None)["demand"], 0)
+            self.assertEqual(m.sample(10, 8000000 + delta, None)["demand"], level)
+
+    def test_sustained(self):
+        m = Monitor()
+        for i in range(31):
+            s = m.sample(i, 30 * i, None)
+        self.assertEqual((s["cpu_10s"], s["cpu_30s"], s["demand"]), (300, 900, 37))
+        for i in range(31, 62):
+            s = m.sample(i, 900, None)
+        self.assertEqual(s["demand"], 0)
+
+    def test_gpu(self):
+        for field in [0, 1]:
+            m = Monitor()
+            self.assertEqual(m.sample(0, 1, (4, 4))["demand"], 0)
+            v = [4, 4]
+            v[field] += 1
+            self.assertEqual(m.sample(1, 1, v)["demand"], 100)
+            for i in range(2, 12):
+                s = m.sample(i, 1, v)
+            self.assertEqual(s["demand"], 0)
+
+    def test_reset_missing_suspend(self):
+        m = Monitor()
+        for t, c, g in [
+            (0, 10000, (10, 10)),
+            (1, 2, (1, 1)),
+            (2, None, None),
+            (3, 9999, (900, 900)),
+            (45, 900000, (990, 990)),
+        ]:
+            self.assertEqual(m.sample(t, c, g)["demand"], 0)

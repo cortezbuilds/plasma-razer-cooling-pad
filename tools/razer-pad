@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+id=com.cortezbuilds.razercoolingpad
+case "$0" in
+    /usr/bin/*|/bin/*) data=/usr/share ;;
+    *) data=${XDG_DATA_HOME:-"$HOME/.local/share"} ;;
+esac
+exec /usr/bin/python3 -I -B "$data/plasma/plasmoids/$id/contents/code/pad.py" "$@"

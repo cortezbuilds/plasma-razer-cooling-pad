@@ -1,0 +1,10 @@
+/dist/
+/pkg/
+/src/
+*.pkg.tar.*
+*.log
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/

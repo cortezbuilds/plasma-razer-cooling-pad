@@ -1,0 +1,21 @@
+[Unit]
+Description=Razer cooling pad thermal throttle sensor for CoolerControl
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I -B /usr/share/plasma/plasmoids/com.cortezbuilds.razercoolingpad/contents/code/throttle.py
+RuntimeDirectory=blade-pad
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+Restart=always
+RestartSec=2
+WatchdogSec=12
+TimeoutStartSec=15
+TimeoutStopSec=5
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=default.target
