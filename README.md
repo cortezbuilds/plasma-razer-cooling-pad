@@ -98,9 +98,9 @@ The optional service takes **deltas** of the [Intel package time counter](https:
 
 On a single active NVIDIA card, the service checks [thermal counters](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlFieldValueEnums.html) and [clock events](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlClocksEventReasons.html). Thermal events normally request 100% for ten seconds. Hardware thermal events and increases in thermal policy time take priority.
 
-Some drivers report identical power-cap and software thermal durations. With readable event flags, the service discounts a software increment that matches the power counter exactly at both samples. If both software flags are active, it lets the boost expire only when these checks also pass.
+Some drivers count power-cap time as software thermal time. The service compares the exact increases between samples when event flags are available. The totals can have a fixed offset after reboot if the counters started at different times. When totals differ or both software flags are active, discounting the matching increases requires additional evidence.
 
-- The only flags are software power capping and software thermal slowdown.
+- A software thermal flag can be discounted only when paired with software power capping and no other flags.
 - Both counters advance together. Hardware thermal time and the separate thermal policy counter stay flat.
 - Two consecutive GPU readings are below the first Home warm step (52 °C). The same check applies to memory temperature when the card supports it.
 
