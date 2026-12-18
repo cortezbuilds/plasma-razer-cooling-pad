@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "package/contents/code"))
 
 from policy import Hardware, build, rpm
-from throttle import Monitor
+from throttle import Monitor, ThermalEvidence, thermal_evidence
 
 
 class PolicyTests(unittest.TestCase):
@@ -154,6 +154,62 @@ class SensorTests(unittest.TestCase):
         for i in range(1, 11):
             s = m.sample(i, 0, (i + 1, 0), i + 1, 4)
             self.assertEqual(s["demand"], 100 if i < 10 else 0)
+
+    def test_combined_flags_with_mirrored_counters_release_after_hold(self):
+        m = Monitor()
+        cool = ThermalEvidence(0, 38.25, None)
+        for i in range(31):
+            power = 1000000000 * (i + 1)
+            s = m.sample(i, 30 * i, (power, 0), power, 0x24, cool)
+            self.assertEqual(s["gpu_mirrored_event"], i > 0)
+            cpu_demand = 37 if i >= 27 else 0
+            self.assertEqual(s["demand"], 100 if i < 10 else cpu_demand)
+        self.assertEqual(s["reason"], "CPU thermal throttling")
+        resumed = m.sample(40, 900, (power + 1, 0), power + 1, 0x24, cool)
+        self.assertEqual(resumed["demand"], 100)
+
+    def test_combined_flags_require_corroboration(self):
+        cool = ThermalEvidence(5, 38, None)
+        for counters, power, flags, evidence in [
+            ((20, 0), 20, 0x24, None),
+            ((20, 0), 20, 0x24, ThermalEvidence(5, 52, None)),
+            ((20, 0), 20, 0x24, ThermalEvidence(5, 38, 90)),
+            ((20, 0), 20, 0x24, ThermalEvidence(5, float("nan"), None)),
+            ((20, 0), 20, 0x24, ThermalEvidence(4, 38, None)),
+            ((20, 0), 20, 0x24, ThermalEvidence(6, 38, None)),
+            ((20, 0), 20, 0x04, ThermalEvidence(6, 38, None)),
+            ((20, 0), 20, 0x20, cool),
+            ((20, 0), 20, 0x64, cool),
+            ((20, 1), 20, 0x24, cool),
+            ((20, 0), 19, 0x24, cool),
+            ((10, 0), 10, 0x24, cool),
+        ]:
+            with self.subTest(counters=counters, flags=flags, evidence=evidence):
+                m = Monitor()
+                m.sample(0, 0, (10, 0), 10, 4, cool)
+                s = m.sample(1, 0, counters, power, flags, evidence)
+                self.assertEqual(s["demand"], 100)
+                self.assertFalse(s["gpu_mirrored_event"])
+
+    def test_optional_nvml_fields(self):
+        from unittest.mock import Mock
+        import ctypes
+
+        lib = Mock()
+
+        def read(device, count, fields):
+            self.assertEqual([f.id for f in fields], [75, 308, 82])
+            fields[0].kind = 3
+            fields[0].value = 42
+            fields[1].value = ctypes.c_uint64.from_buffer_copy(ctypes.c_double(38.25)).value
+            fields[2].status = memory_status
+            return 0
+
+        lib.nvmlDeviceGetFieldValues.side_effect = read
+        memory_status = 3
+        self.assertEqual(thermal_evidence(lib, None), ThermalEvidence(42, 38.25, None))
+        memory_status = 999
+        self.assertIsNone(thermal_evidence(lib, None))
 
     def test_reset_missing_suspend(self):
         m = Monitor()

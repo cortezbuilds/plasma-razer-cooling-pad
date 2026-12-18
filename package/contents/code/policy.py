@@ -1,7 +1,7 @@
 """Build the two Max profiles against discovered CoolerControl devices."""
 
 from dataclasses import dataclass
-from throttle import RUN
+from throttle import GPU_WARM, RUN
 
 PRESETS = {"home": "blade-pad-home", "studio": "blade-pad-studio"}
 
@@ -110,7 +110,7 @@ def build(hw: Hardware, with_throttle: bool):
                 mode + "-gpu",
                 mode.title() + " GPU",
                 GPU_LONG,
-                steps(9, ([(52, 20)] if home else []) + GPU_BANDS),
+                steps(9, ([(GPU_WARM, 20)] if home else []) + GPU_BANDS),
             )
     graph(
         "cpu-hot", "CPU fast response", CPU_FAST, steps(0, [(90, 56), (94, 100)]), FAST

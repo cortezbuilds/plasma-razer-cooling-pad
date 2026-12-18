@@ -9,7 +9,7 @@
     "Website": "https://github.com/cortezbuilds/plasma-razer-cooling-pad",
     "BugReportUrl": "https://github.com/cortezbuilds/plasma-razer-cooling-pad/issues",
     "License": "MIT",
-    "Version": "1.0.1",
+    "Version": "1.0.2",
     "Category": "System Information",
     "EnabledByDefault": true
   },

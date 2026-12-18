@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import time
+from typing import NamedTuple
 
 PACKAGE = Path(
     "/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms"
@@ -55,8 +56,38 @@ class Field(C.Structure):
     ]
 
 
-# NVML clock event reasons. Power limiting alone is not thermal throttling.
-THERMAL_EVENTS = 0x20 | 0x40
+# NVML clock event reasons and the first warm step of the Home GPU curve.
+POWER_CAP = 0x04
+SW_THERMAL = 0x20
+HW_THERMAL = 0x40
+GPU_WARM = 52
+
+
+class ThermalEvidence(NamedTuple):
+    policy_ns: int
+    core_c: float
+    memory_c: int | None
+
+    def cool(self):
+        return 0 < self.core_c < GPU_WARM and (
+            self.memory_c is None or 0 < self.memory_c < GPU_WARM
+        )
+
+
+def thermal_evidence(lib, device):
+    # Keep optional fields separate so older drivers can still report events.
+    # NVML thermal policy time, GPU die temperature and memory temperature.
+    fields = (Field * 3)(Field(id=75), Field(id=308), Field(id=82))
+    if lib.nvmlDeviceGetFieldValues(device, len(fields), fields):
+        return None
+    policy, core, memory = fields
+    if policy.status or policy.kind not in (2, 3) or core.status or core.kind != 0:
+        return None
+    # NVML_ERROR_NOT_SUPPORTED is normal for memory on laptop GPUs.
+    if memory.status != 3 and (memory.status or memory.kind != 1):
+        return None
+    core_c = C.c_double.from_buffer(core, Field.value.offset).value
+    return ThermalEvidence(policy.value, core_c, None if memory.status else memory.value)
 
 
 class Nvidia:
@@ -73,16 +104,16 @@ class Nvidia:
     def read(self):
         # Do not open NVML to wake a runtime-suspended discrete GPU.
         if now() < self.retry_at:
-            return None, None, None
+            return None, None, None, None
         try:
             if self.bus is None:
                 self.bus = nvidia_bus()
                 if self.bus is None:
                     self.retry_at = now() + 60
-                    return None, None, None
+                    return None, None, None, None
             if (self.bus / "power/runtime_status").read_text().strip() != "active":
                 self.close()
-                return None, None, None
+                return None, None, None, None
             if self.lib is None:
                 lib = C.CDLL("libnvidia-ml.so.1")
                 dev = C.c_void_p()
@@ -107,12 +138,13 @@ class Nvidia:
             events = None
             if get_events and not get_events(self.dev, C.byref(flags)):
                 events = flags.value
-            return (software.value, hardware.value), power_ns, events
+            evidence = thermal_evidence(self.lib, self.dev)
+            return (software.value, hardware.value), power_ns, events, evidence
         except (OSError, AttributeError):
             self.close()
             self.bus = None
             self.retry_at = now() + 15
-            return None, None, None
+            return None, None, None, None
 
 
 # Entries are minimum milliseconds in the last ~10 s or ~30 s, and the extra
@@ -124,9 +156,10 @@ class Monitor:
     def __init__(self):
         self.history = deque()
         self.prev_t = self.prev_gpu = self.prev_power_ns = None
+        self.prev_evidence = None
         self.gpu_until = 0
 
-    def sample(self, t, cpu, gpu, power_ns=None, events=None):
+    def sample(self, t, cpu, gpu, power_ns=None, events=None, evidence=None):
         # Boot, resume, scheduler gaps and counter resets start a fresh interval.
         if self.prev_t is None or not 0 < t - self.prev_t <= 3:
             self.history.clear()
@@ -148,22 +181,43 @@ class Monitor:
             )
 
         short, long = elapsed(10), elapsed(30)
-        thermal = events is not None and bool(events & THERMAL_EVENTS)
+        thermal = events is not None and bool(events & (SW_THERMAL | HW_THERMAL))
+        mirrored_event = False
         if gpu is not None and self.prev_gpu is not None:
-            # On this Blade, driver 620 can mirror the power-cap counter into
-            # SW thermal time. Require exact agreement at both ends of the
-            # interval and a successful flag read before discounting it.
+            # Driver 620 can mirror power-cap time into SW thermal time.
             mirrored = (
                 events is not None
                 and power_ns == gpu[0]
                 and self.prev_power_ns == self.prev_gpu[0]
             )
-            if gpu[1] > self.prev_gpu[1] or (gpu[0] > self.prev_gpu[0] and not mirrored):
-                thermal = True
+            # The SW flag can also follow the cap. Require two cool readings,
+            # advancing identical counters and a flat independent thermal policy.
+            mirrored_event = (
+                mirrored
+                and events == (POWER_CAP | SW_THERMAL)
+                and gpu[0] > self.prev_gpu[0]
+                and gpu[1] == self.prev_gpu[1]
+                and evidence is not None
+                and evidence.cool()
+                and self.prev_evidence is not None
+                and self.prev_evidence.cool()
+                and evidence.policy_ns == self.prev_evidence.policy_ns
+            )
+            thermal = (
+                (thermal and not mirrored_event)
+                or gpu[1] > self.prev_gpu[1]
+                or (gpu[0] > self.prev_gpu[0] and not mirrored)
+                or (
+                    evidence is not None
+                    and self.prev_evidence is not None
+                    and evidence.policy_ns > self.prev_evidence.policy_ns
+                )
+            )
         if thermal:
             self.gpu_until = t + 10
         self.prev_gpu = gpu
         self.prev_power_ns = power_ns
+        self.prev_evidence = evidence
         duty, reason = 0, "idle"
         if t < self.gpu_until:
             duty, reason = 100, "GPU thermal slowdown"
@@ -180,6 +234,8 @@ class Monitor:
             gpu_ns=gpu,
             gpu_power_cap_ns=power_ns,
             gpu_events=events,
+            gpu_thermal_policy_ns=evidence.policy_ns if evidence else None,
+            gpu_mirrored_event=mirrored_event,
             demand=duty,
             reason=reason,
         )
