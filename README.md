@@ -94,7 +94,17 @@ The highest demand wins. Daily work uses a 45-second CPU average and a 20-second
 
 The fast CPU curve requests 56% at 90 °C and 100% at 94 °C. The fast GPU curve requests 100% at 83 °C. The explanation on the dashboard estimates the dominant input from the current readings. Damping may hold a higher target after a spike.
 
-The optional service takes **deltas** of the [Intel package time counter](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html) on CPU 0. The first matching threshold in [the policy](package/contents/code/throttle.py) sets an extra floor, starting at 350 ms in 10 seconds or 800 ms in 30 seconds. On a single active NVIDIA card, an active thermal flag or an increase in either [NVML thermal slowdown counter](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlFieldValueEnums.html) requests 100% for ten seconds. Some drivers report identical software thermal and power-cap durations. The service discounts a software increment only when both counters match exactly at both samples and the current [event flags](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlClocksEventReasons.html) confirm no thermal slowdown. Hardware thermal increments always count. Unsupported counters stay unavailable. The service skips a sleeping GPU and resets history after a sampling gap. The file sensor named **Pad throttle demand index** represents a percentage even though CoolerControl displays it as a temperature.
+The optional service takes **deltas** of the [Intel package time counter](https://docs.kernel.org/admin-guide/thermal/intel_thermal_throttle.html) on CPU 0. The first matching threshold in [the policy](package/contents/code/throttle.py) sets an extra floor, starting at 350 ms in 10 seconds or 800 ms in 30 seconds.
+
+On a single active NVIDIA card, the service checks [thermal counters](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlFieldValueEnums.html) and [clock events](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlClocksEventReasons.html). Thermal events normally request 100% for ten seconds. Hardware thermal events and increases in thermal policy time take priority.
+
+Some drivers report identical power-cap and software thermal durations. With readable event flags, the service discounts a software increment that matches the power counter exactly at both samples. If both software flags are active, it lets the boost expire only when these checks also pass.
+
+- The only flags are software power capping and software thermal slowdown.
+- Both counters advance together. Hardware thermal time and the separate thermal policy counter stay flat.
+- Two consecutive GPU readings are below the first Home warm step (52 °C). The same check applies to memory temperature when the card supports it.
+
+This is a heuristic for conflicting telemetry. A missing core reading or thermal policy counter keeps the combined flag boost active. Unsupported counters stay unavailable. The service skips a sleeping GPU and resets history after a sampling gap. The file sensor named **Pad throttle demand index** represents a percentage even though CoolerControl displays it as a temperature.
 
 ## Troubleshooting and rollback
 
