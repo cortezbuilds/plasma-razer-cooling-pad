@@ -125,6 +125,41 @@ class SensorTests(unittest.TestCase):
                 s = m.sample(i, 1, v)
             self.assertEqual(s["demand"], 0)
 
+    def test_reboot_offset_and_thermal_overrides(self):
+        cool = ThermalEvidence(0, 32, None)
+        first, second = 823897151744, 824896831968
+        offset = 39542144
+        for flags, hw, drift, evidence, demand in [
+            (1, 0, 0, cool, 0),
+            (4, 0, 0, cool, 0),
+            (0x24, 0, 0, cool, 0),
+            (0x20, 0, 0, cool, 100),
+            (0x40, 0, 0, cool, 100),
+            (1, 1, 0, cool, 100),
+            (1, 0, 1, cool, 100),
+            (1, 0, 0, ThermalEvidence(1, 32, None), 100),
+            (1, 0, 0, ThermalEvidence(0, 52, None), 100),
+            (1, 0, 0, ThermalEvidence(0, 32, 90), 100),
+            (1, 0, 0, None, 100),
+            (None, 0, 0, cool, 100),
+        ]:
+            with self.subTest(flags=flags, hw=hw, drift=drift, evidence=evidence):
+                m = Monitor()
+                m.sample(0, 0, (first, 0), first + offset, 1, cool)
+                result = m.sample(
+                    1, 0, (second + drift, hw), second + offset, flags, evidence
+                )
+                self.assertEqual(result["demand"], demand)
+
+    def test_offset_mirror_preserves_hold_and_cpu_demand(self):
+        m = Monitor()
+        cool = ThermalEvidence(0, 32, None)
+        for i in range(31):
+            sw = 1000000000 * i
+            flags = 0x40 if i == 0 else 1
+            s = m.sample(i, 30 * i, (sw, 0), sw + 39542144, flags, cool)
+            self.assertEqual(s["demand"], 100 if i < 10 else 37 if i >= 27 else 0)
+
     def test_mirrored_power_cap_does_not_override_cpu_bands(self):
         m = Monitor()
         for i in range(31):

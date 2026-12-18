@@ -185,17 +185,18 @@ class Monitor:
         mirrored_event = False
         if gpu is not None and self.prev_gpu is not None:
             # Driver 620 can mirror power-cap time into SW thermal time.
-            mirrored = (
+            # Boot can leave a fixed offset. Compare exact interval deltas.
+            matching_delta = (
                 events is not None
-                and power_ns == gpu[0]
-                and self.prev_power_ns == self.prev_gpu[0]
-            )
-            # The SW flag can also follow the cap. Require two cool readings,
-            # advancing identical counters and a flat independent thermal policy.
-            mirrored_event = (
-                mirrored
-                and events == (POWER_CAP | SW_THERMAL)
+                and power_ns is not None
+                and self.prev_power_ns is not None
                 and gpu[0] > self.prev_gpu[0]
+                and gpu[0] - self.prev_gpu[0] == power_ns - self.prev_power_ns
+            )
+            # Require independent corroboration for offset counters or a
+            # combined SW flag. Never mask standalone thermal or HW flags.
+            cool_mirror = (
+                matching_delta
                 and gpu[1] == self.prev_gpu[1]
                 and evidence is not None
                 and evidence.cool()
@@ -203,6 +204,8 @@ class Monitor:
                 and self.prev_evidence.cool()
                 and evidence.policy_ns == self.prev_evidence.policy_ns
             )
+            mirrored = cool_mirror or (matching_delta and power_ns == gpu[0])
+            mirrored_event = cool_mirror and events == (POWER_CAP | SW_THERMAL)
             thermal = (
                 (thermal and not mirrored_event)
                 or gpu[1] > self.prev_gpu[1]
