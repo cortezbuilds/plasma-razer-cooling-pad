@@ -125,6 +125,36 @@ class SensorTests(unittest.TestCase):
                 s = m.sample(i, 1, v)
             self.assertEqual(s["demand"], 0)
 
+    def test_mirrored_power_cap_does_not_override_cpu_bands(self):
+        m = Monitor()
+        for i in range(31):
+            power = 1195987649248 + i * 999646336
+            s = m.sample(i, 30 * i, (power, 0), power, 0x04)
+            self.assertEqual(s["demand"], 37 if i >= 27 else 0)
+        self.assertEqual(s["reason"], "CPU thermal throttling")
+        self.assertEqual(m.sample(31, 3000, (power + 1, 0), power + 1, 4)["demand"], 100)
+
+    def test_thermal_flags_and_independent_counters_override_power_cap(self):
+        for counters, power, events in [
+            ((20, 0), 20, 0x24),
+            ((20, 0), 20, 0x44),
+            ((20, 1), 20, 0x04),
+            ((21, 0), 20, 0x04),
+            ((20, 0), None, 0x04),
+            ((20, 0), 20, None),
+        ]:
+            with self.subTest(counters=counters, power=power, events=events):
+                m = Monitor()
+                m.sample(0, 0, (10, 0), 10, 4)
+                self.assertEqual(m.sample(1, 0, counters, power, events)["demand"], 100)
+
+    def test_mirror_does_not_extend_real_thermal_hold(self):
+        m = Monitor()
+        self.assertEqual(m.sample(0, 0, (1, 0), 1, 0x20)["demand"], 100)
+        for i in range(1, 11):
+            s = m.sample(i, 0, (i + 1, 0), i + 1, 4)
+            self.assertEqual(s["demand"], 100 if i < 10 else 0)
+
     def test_reset_missing_suspend(self):
         m = Monitor()
         for t, c, g in [

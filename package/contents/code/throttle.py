@@ -55,6 +55,10 @@ class Field(C.Structure):
     ]
 
 
+# NVML clock event reasons. Power limiting alone is not thermal throttling.
+THERMAL_EVENTS = 0x20 | 0x40
+
+
 class Nvidia:
     def __init__(self):
         self.lib = None
@@ -66,19 +70,19 @@ class Nvidia:
             self.lib.nvmlShutdown()
             self.lib = None
 
-    def counters(self):
+    def read(self):
         # Do not open NVML to wake a runtime-suspended discrete GPU.
         if now() < self.retry_at:
-            return None
+            return None, None, None
         try:
             if self.bus is None:
                 self.bus = nvidia_bus()
                 if self.bus is None:
                     self.retry_at = now() + 60
-                    return None
+                    return None, None, None
             if (self.bus / "power/runtime_status").read_text().strip() != "active":
                 self.close()
-                return None
+                return None, None, None
             if self.lib is None:
                 lib = C.CDLL("libnvidia-ml.so.1")
                 dev = C.c_void_p()
@@ -90,18 +94,25 @@ class Nvidia:
                 ):
                     raise OSError("NVML GPU")
                 self.dev = dev
-            # Driver's nvml.h, software and hardware thermal slowdown in ns.
-            values = (Field * 2)(Field(id=269), Field(id=270))
-            if self.lib.nvmlDeviceGetFieldValues(self.dev, 2, values):
+            # Read both thermal durations and SW power capping in the same batch.
+            values = (Field * 3)(Field(id=269), Field(id=270), Field(id=74))
+            if self.lib.nvmlDeviceGetFieldValues(self.dev, len(values), values):
                 raise OSError("NVML fields")
-            if any(f.status or f.kind not in (2, 3) for f in values):
+            software, hardware, power = values
+            if any(f.status or f.kind not in (2, 3) for f in (software, hardware)):
                 raise OSError("NVML counter unavailable")
-            return tuple(f.value for f in values)
+            power_ns = power.value if not power.status and power.kind in (2, 3) else None
+            flags = C.c_ulonglong()
+            get_events = getattr(self.lib, "nvmlDeviceGetCurrentClocksEventReasons", None)
+            events = None
+            if get_events and not get_events(self.dev, C.byref(flags)):
+                events = flags.value
+            return (software.value, hardware.value), power_ns, events
         except (OSError, AttributeError):
             self.close()
             self.bus = None
             self.retry_at = now() + 15
-            return None
+            return None, None, None
 
 
 # Entries are minimum milliseconds in the last ~10 s or ~30 s, and the extra
@@ -112,10 +123,10 @@ BANDS = ((2000, 4000, 100), (1200, 2500, 76), (750, 1600, 56), (350, 800, 37))
 class Monitor:
     def __init__(self):
         self.history = deque()
-        self.prev_t = self.prev_gpu = None
+        self.prev_t = self.prev_gpu = self.prev_power_ns = None
         self.gpu_until = 0
 
-    def sample(self, t, cpu, gpu):
+    def sample(self, t, cpu, gpu, power_ns=None, events=None):
         # Boot, resume, scheduler gaps and counter resets start a fresh interval.
         if self.prev_t is None or not 0 < t - self.prev_t <= 3:
             self.history.clear()
@@ -137,11 +148,22 @@ class Monitor:
             )
 
         short, long = elapsed(10), elapsed(30)
+        thermal = events is not None and bool(events & THERMAL_EVENTS)
         if gpu is not None and self.prev_gpu is not None:
-            delta = [v - old for v, old in zip(gpu, self.prev_gpu)]
-            if min(delta) >= 0 and max(delta) > 0:
-                self.gpu_until = t + 10
+            # On this Blade, driver 620 can mirror the power-cap counter into
+            # SW thermal time. Require exact agreement at both ends of the
+            # interval and a successful flag read before discounting it.
+            mirrored = (
+                events is not None
+                and power_ns == gpu[0]
+                and self.prev_power_ns == self.prev_gpu[0]
+            )
+            if gpu[1] > self.prev_gpu[1] or (gpu[0] > self.prev_gpu[0] and not mirrored):
+                thermal = True
+        if thermal:
+            self.gpu_until = t + 10
         self.prev_gpu = gpu
+        self.prev_power_ns = power_ns
         duty, reason = 0, "idle"
         if t < self.gpu_until:
             duty, reason = 100, "GPU thermal slowdown"
@@ -156,6 +178,8 @@ class Monitor:
             cpu_10s=short,
             cpu_30s=long,
             gpu_ns=gpu,
+            gpu_power_cap_ns=power_ns,
+            gpu_events=events,
             demand=duty,
             reason=reason,
         )
@@ -183,7 +207,7 @@ def run():
     last = None
     while True:
         t = now()
-        record = monitor.sample(t, cpu_ms(), gpu.counters())
+        record = monitor.sample(t, cpu_ms(), *gpu.read())
         # Temperature-file inputs use thousandths. This is a demand index, not die °C.
         publish(RUN / "demand", str(1000 * record["demand"]))
         publish(RUN / "state.json", json.dumps(record))

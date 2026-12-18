@@ -1,6 +1,6 @@
 # Build in the root of a reviewed local checkout with makepkg -si.
 pkgname=plasma-razer-cooling-pad
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc='Quiet stepped fan profiles and thermal telemetry for the Razer Laptop Cooling Pad'
 arch=('x86_64')
